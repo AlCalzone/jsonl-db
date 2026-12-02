@@ -1843,4 +1843,102 @@ describe("lib/db", () => {
 			});
 		});
 	});
+
+	describe("memory", () => {
+		let testFS: TestFS;
+		let testFSRoot: string;
+		let db: JsonlDB<any> | undefined;
+
+		beforeEach(async () => {
+			testFS = new TestFS();
+			testFSRoot = await testFS.getRoot();
+			await testFS.create();
+		});
+		afterEach(async () => {
+			await db?.close();
+			db = undefined;
+			await testFS.remove();
+		});
+
+		it("does not keep the raw lines of the file in memory after open()", async () => {
+			// The line is large, but its value is tiny
+			const padding = 16 * 1024 * 1024;
+			const filename = path.join(testFSRoot, "large.jsonl");
+			await writePaddedLine(filename, "key", padding);
+
+			const heapBefore = await collectGarbage();
+			db = new JsonlDB(filename);
+			await db.open();
+			expect(db.get("key")).toBe(1);
+			const heapAfter = await collectGarbage();
+
+			expect(heapAfter - heapBefore).toBeLessThan(padding / 2);
+		});
+
+		it("does not keep written values in memory after the journal was written", async () => {
+			const filename = path.join(testFSRoot, "throttled.jsonl");
+			db = new JsonlDB(filename, {
+				throttleFS: {
+					intervalMs: 100,
+				},
+			});
+			await db.open();
+
+			const oldValue = setAndReferenceWeakly(db, "key", "old");
+			// Overwrite the value, so only the journal references the old one
+			db.set("key", { data: "new" });
+
+			// Wait until the throttled write is done
+			await wait(500);
+			await expect(fs.readFile(filename, "utf8")).resolves.toBe(
+				`{"k":"key","v":{"data":"new"}}\n`,
+			);
+
+			await collectGarbage();
+			expect(oldValue.deref()).toBeUndefined();
+		});
+	});
 });
+
+/** Writes a file with a single line, whose value is padded with whitespace */
+async function writePaddedLine(
+	filename: string,
+	key: string,
+	padding: number,
+): Promise<void> {
+	await fs.writeFile(
+		filename,
+		`{"k":"${key}","v":1${" ".repeat(padding)}}\n`,
+		"utf8",
+	);
+}
+
+/**
+ * Sets a new object in the DB and returns a weak reference to it.
+ * This is a separate synchronous function, so no stack frame keeps the object alive.
+ */
+function setAndReferenceWeakly(
+	db: JsonlDB<any>,
+	key: string,
+	data: string,
+): WeakRef<object> {
+	const value = { data };
+	db.set(key, value);
+	return new WeakRef(value);
+}
+
+/** Performs a full garbage collection and returns the used heap size afterwards */
+async function collectGarbage(): Promise<number> {
+	if (typeof globalThis.gc !== "function") {
+		throw new Error(
+			"The memory tests need the garbage collection to be exposed (node --expose-gc)",
+		);
+	}
+	// The targets of WeakRefs are kept alive until the current job is done
+	await wait(0);
+	// V8 keeps the last string a RegExp was executed on (RegExp.input), e.g. a line split by readline.
+	// Executing another RegExp releases it, as any other code would do soon in a real application
+	/^/.exec("");
+	globalThis.gc();
+	return process.memoryUsage().heapUsed;
+}

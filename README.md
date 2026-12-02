@@ -157,6 +157,10 @@ const json = db.toJSON();
 	Placeholder for next release:
 	### __WORK IN PROGRESS__
 -->
+### __WORK IN PROGRESS__
+* Fixed an issue where the raw lines of the DB file were kept in memory after opening the DB until it was closed
+* Fixed an issue where values that were already written to disk were kept in memory until the next write
+
 ### 4.0.2 (2025-10-15)
 * Fixed CommonJS import
 
