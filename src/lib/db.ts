@@ -165,6 +165,16 @@ async function fsyncDir(dirname: string): Promise<void> {
 	await fd.close();
 }
 
+/**
+ * Does nothing. Used instead of an inline arrow function for callbacks that are kept for a long time:
+ * all closures created in a function share the same context, so an inline callback would keep
+ * every captured variable of the enclosing function alive as long as the callback is referenced.
+ */
+/* istanbul ignore next */
+function noop(): void {
+	// do nothing
+}
+
 function getCurrentErrorStack(): string {
 	const tmp = { message: "" };
 	Error.captureStackTrace(tmp);
@@ -396,9 +406,9 @@ export class JsonlDB<V = unknown> {
 				update: this.options.lockfile?.updateMs,
 				retries: retryOptions,
 
-				onCompromised: /* istanbul ignore next */ () => {
-					// do nothing
-				},
+				// The lock keeps this callback until the DB is closed. Don't use an inline function here,
+				// it would keep the context of open() alive, including the readline interface below
+				onCompromised: noop,
 			});
 		} catch {
 			throw new Error(`Failed to lock DB file "${this.lockfileName}"!`);
@@ -461,6 +471,8 @@ export class JsonlDB<V = unknown> {
 							}
 						}
 					}
+					// The raw lines are no longer needed, release them
+					actualLines.clear();
 					resolve();
 				});
 			});
@@ -957,6 +969,9 @@ export class JsonlDB<V = unknown> {
 							this._handle,
 							journal,
 						);
+						// Release the written entries. Otherwise this suspended loop keeps the array
+						// and every value in it alive until the next write
+						journal.length = 0;
 						lastWrite = Date.now();
 					}
 
@@ -1071,6 +1086,8 @@ export class JsonlDB<V = unknown> {
 		// 1. Ensure the backup contains everything in the DB and journal
 		const journal = this.drainJournal();
 		this._handle = await this.writeJournalToFile(this._handle!, journal);
+		// Release the written entries before the DB is serialized for the dump
+		journal.length = 0;
 		await this._handle.close();
 		this._handle = undefined;
 
