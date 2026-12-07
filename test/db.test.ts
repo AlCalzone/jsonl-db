@@ -436,6 +436,16 @@ describe("lib/db", () => {
 			await db.close();
 		});
 
+		it("releases the lock when opening fails, so the DB can be opened again", async () => {
+			const filename = path.join(testFSRoot, "broken");
+			const db = new JsonlDB(filename);
+			await expect(db.open()).rejects.toThrow(/invalid data/i);
+
+			const db2 = new JsonlDB(filename, { ignoreReadErrors: true });
+			await db2.open();
+			await db2.close();
+		});
+
 		it("transforms each value using the valueReviver function if any is passed", async () => {
 			const reviver = vi.fn().mockReturnValue("eeee");
 			const db = new JsonlDB(path.join(testFSRoot, "reviver"), {
