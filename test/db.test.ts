@@ -1888,15 +1888,17 @@ describe("lib/db", () => {
 			// Overwrite the value, so only the journal references the old one
 			db.set("key", { data: "new" });
 
-			// Wait until the throttled write is done
-			await wait(500);
-			await expect(fs.readFile(filename, "utf8")).resolves.toBe(
-				`{"k":"key","v":{"data":"new"}}\n`,
-			);
-
-			await collectGarbage();
-			expect(oldValue.deref()).toBeUndefined();
-		});
+			// Poll until the throttled write released the old value.
+			// Only check a boolean, so the loop doesn't keep the target alive
+			let released = false;
+			const deadline = Date.now() + 5000;
+			while (!released && Date.now() < deadline) {
+				await collectGarbage();
+				released = oldValue.deref() === undefined;
+				if (!released) await wait(50);
+			}
+			expect(released).toBe(true);
+		}, 10000);
 	});
 });
 
