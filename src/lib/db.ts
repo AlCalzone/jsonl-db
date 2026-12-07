@@ -165,15 +165,7 @@ async function fsyncDir(dirname: string): Promise<void> {
 	await fd.close();
 }
 
-/**
- * Does nothing. Used instead of an inline arrow function for callbacks that are kept for a long time:
- * all closures created in a function share the same context, so an inline callback would keep
- * every captured variable of the enclosing function alive as long as the callback is referenced.
- */
-/* istanbul ignore next */
-function noop(): void {
-	// do nothing
-}
+const noop = /* istanbul ignore next */ (): void => {};
 
 function getCurrentErrorStack(): string {
 	const tmp = { message: "" };
@@ -406,8 +398,8 @@ export class JsonlDB<V = unknown> {
 				update: this.options.lockfile?.updateMs,
 				retries: retryOptions,
 
-				// The lock keeps this callback until the DB is closed. Don't use an inline function here,
-				// it would keep the context of open() alive, including the readline interface below
+				// The lock keeps this callback until the DB is closed. It must be defined outside of open().
+				// An inline function keeps the whole scope of open() alive, including the readline interface
 				onCompromised: noop,
 			});
 		} catch {
