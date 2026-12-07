@@ -165,6 +165,8 @@ async function fsyncDir(dirname: string): Promise<void> {
 	await fd.close();
 }
 
+const noop = /* istanbul ignore next */ (): void => {};
+
 function getCurrentErrorStack(): string {
 	const tmp = { message: "" };
 	Error.captureStackTrace(tmp);
@@ -396,9 +398,9 @@ export class JsonlDB<V = unknown> {
 				update: this.options.lockfile?.updateMs,
 				retries: retryOptions,
 
-				onCompromised: /* istanbul ignore next */ () => {
-					// do nothing
-				},
+				// The lock keeps this callback until the DB is closed. It must be defined outside of open().
+				// An inline function keeps the whole scope of open() alive, including the readline interface
+				onCompromised: noop,
 			});
 		} catch {
 			throw new Error(`Failed to lock DB file "${this.lockfileName}"!`);
@@ -461,6 +463,8 @@ export class JsonlDB<V = unknown> {
 							}
 						}
 					}
+					// The raw lines are no longer needed, release them
+					actualLines.clear();
 					resolve();
 				});
 			});
@@ -957,6 +961,9 @@ export class JsonlDB<V = unknown> {
 							this._handle,
 							journal,
 						);
+						// Release the written entries. Otherwise this suspended loop keeps the array
+						// and every value in it alive until the next write
+						journal.length = 0;
 						lastWrite = Date.now();
 					}
 
@@ -1071,6 +1078,8 @@ export class JsonlDB<V = unknown> {
 		// 1. Ensure the backup contains everything in the DB and journal
 		const journal = this.drainJournal();
 		this._handle = await this.writeJournalToFile(this._handle!, journal);
+		// Release the written entries before the DB is serialized for the dump
+		journal.length = 0;
 		await this._handle.close();
 		this._handle = undefined;
 

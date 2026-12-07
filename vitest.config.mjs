@@ -5,5 +5,11 @@ export default defineConfig({
 		coverage: {
 			provider: "istanbul",
 		},
+		poolOptions: {
+			forks: {
+				// The memory tests trigger the garbage collection with gc()
+				execArgv: ["--expose-gc"],
+			},
+		},
 	},
 });
