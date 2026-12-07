@@ -406,54 +406,38 @@ export class JsonlDB<V = unknown> {
 			throw new Error(`Failed to lock DB file "${this.lockfileName}"!`);
 		}
 
-		// If the application crashed previously, try to recover from it
-		await this.tryRecoverDBFiles();
-
-		this._handle = await fs.open(this.filename, "a+");
-		const readStream = this._handle.createReadStream({
-			encoding: "utf8",
-			autoClose: false,
-		});
-		const rl = readline.createInterface(readStream);
-		let lineNo = 0;
-		this._uncompressedSize = 0;
-
 		try {
-			await new Promise<void>((resolve, reject) => {
-				const actualLines = new Map<
-					string,
-					[lineNo: number, line: string]
-				>();
-				rl.on("line", (line) => {
-					// Count source lines for the error message
-					lineNo++;
-					// Skip empty lines
-					if (!line) return;
-					try {
-						this._uncompressedSize++;
-						// Extract the key and only remember the last line for each one
-						const key = this.parseKey(line);
-						actualLines.set(key, [lineNo, line]);
-					} catch {
-						if (this.options.ignoreReadErrors === true) {
-							return;
-						} else {
-							reject(
-								new Error(
-									`Cannot open file: Invalid data in line ${lineNo}`,
-								),
-							);
-						}
-					}
-				});
-				rl.on("close", () => {
-					// We've read all lines, now only parse those that contain useful data
-					for (const [lineNo, line] of actualLines.values()) {
+			// If the application crashed previously, try to recover from it
+			await this.tryRecoverDBFiles();
+
+			this._handle = await fs.open(this.filename, "a+");
+			const readStream = this._handle.createReadStream({
+				encoding: "utf8",
+				autoClose: false,
+			});
+			const rl = readline.createInterface(readStream);
+			let lineNo = 0;
+			this._uncompressedSize = 0;
+
+			try {
+				await new Promise<void>((resolve, reject) => {
+					const actualLines = new Map<
+						string,
+						[lineNo: number, line: string]
+					>();
+					rl.on("line", (line) => {
+						// Count source lines for the error message
+						lineNo++;
+						// Skip empty lines
+						if (!line) return;
 						try {
-							this.parseLine(line);
+							this._uncompressedSize++;
+							// Extract the key and only remember the last line for each one
+							const key = this.parseKey(line);
+							actualLines.set(key, [lineNo, line]);
 						} catch {
 							if (this.options.ignoreReadErrors === true) {
-								continue;
+								return;
 							} else {
 								reject(
 									new Error(
@@ -462,25 +446,51 @@ export class JsonlDB<V = unknown> {
 								);
 							}
 						}
-					}
-					// The raw lines are no longer needed, release them
-					actualLines.clear();
-					resolve();
+					});
+					rl.on("close", () => {
+						// We've read all lines, now only parse those that contain useful data
+						for (const [lineNo, line] of actualLines.values()) {
+							try {
+								this.parseLine(line);
+							} catch {
+								if (this.options.ignoreReadErrors === true) {
+									continue;
+								} else {
+									reject(
+										new Error(
+											`Cannot open file: Invalid data in line ${lineNo}`,
+										),
+									);
+								}
+							}
+						}
+						// The raw lines are no longer needed, release them
+						actualLines.clear();
+						resolve();
+					});
 				});
-			});
-		} finally {
-			// Close the file again to avoid EBADF
-			rl.close();
-			await this._handle.close();
-			this._handle = undefined;
+			} finally {
+				// Close the file again to avoid EBADF
+				rl.close();
+				await this._handle.close();
+				this._handle = undefined;
+			}
+
+			this.updateCompressBySizeThreshold();
+
+			// Start background persistence thread
+			this._persistencePromise = this.persistenceThread();
+			await this._openPromise;
+			this._isOpen = true;
+		} catch (e) {
+			// Release the lock because close() only unlocks an open DB
+			try {
+				await lockfile.unlock(this.lockfileName, { realpath: false });
+			} catch {
+				// whatever - just don't crash
+			}
+			throw e;
 		}
-
-		this.updateCompressBySizeThreshold();
-
-		// Start background persistence thread
-		this._persistencePromise = this.persistenceThread();
-		await this._openPromise;
-		this._isOpen = true;
 
 		// If the DB should be compressed while opening, do it now
 		if (this.options.autoCompress?.onOpen) await this.compress();
