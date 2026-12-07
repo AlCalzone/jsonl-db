@@ -157,6 +157,10 @@ const json = db.toJSON();
 	Placeholder for next release:
 	### __WORK IN PROGRESS__
 -->
+### __WORK IN PROGRESS__
+* Fixed an issue where a closed DB and its timestamps were kept in memory until the timers for automatic compression and throttled writes elapsed
+* Fixed an issue where each iteration of the persistence loop left a pending timer behind while the DB was open
+
 ### 4.0.3 (2026-12-07)
 * Fixed an issue where the raw lines of the DB file were kept in memory after opening the DB until it was closed
 * Fixed an issue where values that were already written to disk were kept in memory until the next write

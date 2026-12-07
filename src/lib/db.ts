@@ -1,5 +1,4 @@
 import * as lockfile from "@alcalzone/proper-lockfile";
-import { wait } from "alcalzone-shared/async";
 import {
 	createDeferredPromise,
 	DeferredPromise,
@@ -166,6 +165,18 @@ async function fsyncDir(dirname: string): Promise<void> {
 }
 
 const noop = /* istanbul ignore next */ (): void => {};
+
+/**
+ * Waits for the given time without keeping the process alive.
+ * Each timer is added to `timers`, so the caller can clear it.
+ */
+function waitWithTimer(ms: number, timers: NodeJS.Timeout[]): Promise<void> {
+	// Use setTimeout because it is much faster than an aborted node:timers/promises timer.
+	// Aborting creates an AbortError with a stack trace for each timer
+	return new Promise((resolve) => {
+		timers.push(setTimeout(resolve, ms).unref());
+	});
+}
 
 function getCurrentErrorStack(): string {
 	const tmp = { message: "" };
@@ -904,6 +915,7 @@ export class JsonlDB<V = unknown> {
 			// Figure out what to do
 			type Input = "flush journal" | "write" | "compress" | "task";
 			// We do this in two steps, as we only want to react to a single action
+			const timers: NodeJS.Timeout[] = [];
 			const input = (await Promise.race(
 				[
 					// The journal has exceeded the maximum buffered commands
@@ -912,17 +924,19 @@ export class JsonlDB<V = unknown> {
 
 					// The timer to flush the journal to disk has elapsed
 					throttledWriteSleepDuration != undefined &&
-						wait(throttledWriteSleepDuration, true).then(
+						waitWithTimer(throttledWriteSleepDuration, timers).then(
 							() => "write" as const,
 						),
 
 					// The timer to compress by time has elapsed
 					compressByTimeSleepDuration != undefined &&
-						wait(compressByTimeSleepDuration, true).then(() => {
-							if (this._compressIntervalMinChangesExceeded) {
-								return "compress" as const;
-							}
-						}),
+						waitWithTimer(compressByTimeSleepDuration, timers).then(
+							() => {
+								if (this._compressIntervalMinChangesExceeded) {
+									return "compress" as const;
+								}
+							},
+						),
 
 					this._compressBySizeNeeded.then(() => "compress" as const),
 
@@ -930,6 +944,8 @@ export class JsonlDB<V = unknown> {
 					this._persistenceTaskSignal.then(() => "task" as const),
 				].filter((p) => !!p),
 			)) as Input;
+			// Clear the timers that lost the race because each pending timer keeps this DB alive until it fires
+			for (const timer of timers) clearTimeout(timer);
 
 			let task: PersistenceTask | undefined;
 			if (input === "flush journal") {
@@ -1165,6 +1181,7 @@ export class JsonlDB<V = unknown> {
 
 		// Reset all variables
 		this._db.clear();
+		this._timestamps.clear();
 		this._changesSinceLastCompress = 0;
 		this._uncompressedSize = Number.NaN;
 		this.updateCompressBySizeThreshold();

@@ -2,7 +2,7 @@ import { wait } from "alcalzone-shared/async";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { JsonlDB } from "../src/lib/db.js";
+import { JsonlDB, type JsonlDBOptions } from "../src/lib/db.js";
 import { TestFS } from "./testFs.js";
 
 async function pathExists(path: string): Promise<boolean> {
@@ -1909,8 +1909,64 @@ describe("lib/db", () => {
 			}
 			expect(released).toBe(true);
 		}, 10000);
+
+		it("does not keep the DB alive after close() while the timers for compression and throttling are pending", async () => {
+			const filename = path.join(testFSRoot, "closed.jsonl");
+			const closedDB = await openWriteAndClose(filename, {
+				enableTimestamps: true,
+				autoCompress: {
+					intervalMs: 60000,
+					intervalMinChanges: 5,
+				},
+				throttleFS: {
+					intervalMs: 1000,
+					maxBufferedCommands: 50,
+				},
+			});
+			// The control object shows that the garbage collection works in this test
+			let control: object | undefined = {};
+			const controlRef = new WeakRef(control);
+			control = undefined;
+
+			for (let i = 0; i < 10; i++) {
+				await new Promise((resolve) => setImmediate(resolve));
+				await collectGarbage();
+			}
+
+			expect(controlRef.deref()).toBeUndefined();
+			expect(closedDB.deref()).toBeUndefined();
+		});
+
+		it("releases the timestamps on close()", async () => {
+			db = new JsonlDB(path.join(testFSRoot, "timestamps.jsonl"), {
+				enableTimestamps: true,
+			});
+			await db.open();
+			db.set("key", 1);
+			await db.close();
+
+			expect(db.getTimestamp("key")).toBeUndefined();
+			expect((db as any)._timestamps.size).toBe(0);
+		});
 	});
 });
+
+/**
+ * Opens a DB, writes some entries, closes it and returns a weak reference to it.
+ * This is a separate function, so no variable in the test keeps the DB alive.
+ */
+async function openWriteAndClose(
+	filename: string,
+	options: JsonlDBOptions<any>,
+): Promise<WeakRef<JsonlDB<any>>> {
+	const db = new JsonlDB(filename, options);
+	await db.open();
+	for (let i = 0; i < 100; i++) {
+		db.set(`key${i}`, i);
+	}
+	await db.close();
+	return new WeakRef(db);
+}
 
 /** Writes a file with a single line, whose value is padded with whitespace */
 async function writePaddedLine(
